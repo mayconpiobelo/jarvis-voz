@@ -30,16 +30,36 @@ class Backend(Protocol):
 
 # ------------------------------------------------------------------ backend real (WinRT)
 class WinrtBackend:
-    """Fala com o Windows (SMTC). Cada chamada abre e fecha o seu proprio loop: simples e a prova de thread."""
+    """Fala com o Windows (SMTC) por UM gerente de midia e UM laco asyncio fixos, criados uma vez so.
+
+    Antes cada consulta (a cada 1,5 s com o painel aberto) abria um laco novo e pedia um gerente novo ao Windows. Com o
+    servico de midia do Windows (NPSMSvc) meio travado, esses gerentes nao eram soltos: em 1,5 dia o Jarvis chegou a 2,2 GB,
+    12 mil threads e 85 mil handles, e o NPSMSvc a 12 mil threads e 1 GB, os dois gastando CPU sem parar."""
 
     def __init__(self) -> None:
         from winrt.windows.media.control import GlobalSystemMediaTransportControlsSessionManager as M  # noqa: F401
 
-    @staticmethod
-    async def _sessao(preferir: str):
+        self._mgr = None
+        self._loop = asyncio.new_event_loop()
+        threading.Thread(target=self._loop.run_forever, daemon=True, name="musica-winrt").start()
+
+    def _rodar(self, coro):
+        """Roda no laco fixo e espera. Se der erro, esquece o gerente (o servico pode ter reiniciado) e repassa o erro."""
+        try:
+            return asyncio.run_coroutine_threadsafe(coro, self._loop).result()
+        except Exception:
+            self._mgr = None
+            raise
+
+    async def _gerente(self):
         from winrt.windows.media.control import GlobalSystemMediaTransportControlsSessionManager as M
 
-        mgr = await M.request_async()
+        if self._mgr is None:
+            self._mgr = await M.request_async()
+        return self._mgr
+
+    async def _sessao(self, preferir: str):
+        mgr = await self._gerente()
         if preferir:
             for s in mgr.get_sessions():
                 if preferir.lower() in (s.source_app_user_model_id or "").lower():
@@ -74,7 +94,7 @@ class WinrtBackend:
                          "play_pause": bool(c.is_play_enabled or c.is_pause_enabled)},
             }
 
-        return asyncio.run(_run())
+        return self._rodar(_run())
 
     def capa(self, preferir: str) -> bytes | None:
         async def _run():
@@ -96,7 +116,7 @@ class WinrtBackend:
             leitor.read_bytes(dados)
             return bytes(dados)
 
-        return asyncio.run(_run())
+        return self._rodar(_run())
 
     def acao(self, acao: str, preferir: str) -> bool:
         async def _run():
@@ -109,7 +129,7 @@ class WinrtBackend:
                 return bool(await s.try_skip_next_async())
             return bool(await s.try_skip_previous_async())
 
-        return asyncio.run(_run())
+        return self._rodar(_run())
 
 
 # ------------------------------------------------------------------ cache e API publica
@@ -130,6 +150,50 @@ MOTIVO_TRAVADO = "o controle de mídia do Windows não respondeu"
 _travado_ate = 0.0
 _falhas = 0               # travamentos seguidos (zera quando o Windows responde)
 _presa: threading.Thread | None = None   # a unica consulta que ficou pendurada no Windows (nunca abrimos outra por cima)
+
+# Erro rapido (ex.: "a chamada foi cancelada pelo filtro de mensagem") tambem e sinal de que o Windows nao esta bem. Antes o
+# modulo tentava de novo na consulta seguinte, sem parar; agora descansa tambem, comecando curto.
+PAUSA_ERRO = 5.0
+_erro_ate = 0.0
+_erros = 0
+_motivo_erro = ""
+
+# Trava de seguranca: se o processo do Jarvis juntar handles demais (sinal de vazamento ao falar com o Windows), a musica
+# desliga ate o Jarvis reiniciar. Normal e ~500; o vazamento antigo chegou a 85 mil.
+LIMITE_HANDLES = 20000
+_desligado = ""
+
+
+def _handles() -> int:
+    """Handles abertos por este processo (0 fora do Windows ou se a consulta falhar)."""
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        k32 = ctypes.windll.kernel32
+        k32.GetCurrentProcess.restype = wintypes.HANDLE
+        k32.GetProcessHandleCount.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+        n = wintypes.DWORD()
+        return int(n.value) if k32.GetProcessHandleCount(k32.GetCurrentProcess(), ctypes.byref(n)) else 0
+    except Exception:
+        return 0
+
+
+def _vazando() -> bool:
+    """Liga a trava de seguranca se o processo passou do limite de handles."""
+    global _desligado
+    if not _desligado and _handles() > LIMITE_HANDLES:
+        _desligado = "desligada por segurança (recursos do Windows acumulando); volta quando o Jarvis reiniciar"
+    return bool(_desligado)
+
+
+def _errou(e: Exception) -> str:
+    """Registra um erro rapido e define o descanso (5 s, 10 s, 20 s... ate PAUSA_MAX)."""
+    global _erro_ate, _erros, _motivo_erro
+    _erros += 1
+    _erro_ate = time.monotonic() + min(PAUSA_ERRO * 2 ** (_erros - 1), PAUSA_MAX)
+    _motivo_erro = f"erro: {type(e).__name__}"
+    return _motivo_erro
 
 
 def _travou() -> None:
@@ -182,8 +246,9 @@ def _obter_backend() -> Backend | None:
 
 def definir_backend(b: Backend | None) -> None:
     """Para testes: injeta um backend falso (e limpa o cache)."""
-    global _backend, _indisponivel, _travado_ate, _falhas, _presa
+    global _backend, _indisponivel, _travado_ate, _falhas, _presa, _erro_ate, _erros, _motivo_erro, _desligado
     _backend, _indisponivel, _travado_ate, _falhas, _presa = b, None, 0.0, 0, None
+    _erro_ate, _erros, _motivo_erro, _desligado = 0.0, 0, "", ""
     _cache.update(t=0.0, snap=None, capa_chave=None, capa=None, capa_tent=0, capa_prox=0.0)
 
 
@@ -210,10 +275,15 @@ def snapshot(preferir: str = "Spotify", validade: float = 0.8) -> dict:
     b = _obter_backend()
     if b is None:
         return {"disponivel": False, "ativo": False, "motivo": _indisponivel or "sem backend"}
+    global _erros
     with _lock:
+        if _vazando():
+            return {"disponivel": False, "ativo": False, "motivo": _desligado}
         agora = time.monotonic()
         if agora < _travado_ate:  # o Windows travou ha pouco: responde na hora, sem pendurar quem pergunta
             return {"disponivel": False, "ativo": False, "motivo": MOTIVO_TRAVADO}
+        if agora < _erro_ate:     # deu erro ha pouco: idem, sem bater no Windows de novo
+            return {"disponivel": True, "ativo": False, "motivo": _motivo_erro}
         if _cache["snap"] is not None and agora - _cache["t"] < validade:
             return dict(_cache["snap"])
         try:
@@ -222,7 +292,8 @@ def snapshot(preferir: str = "Spotify", validade: float = 0.8) -> dict:
             _travou()
             return {"disponivel": False, "ativo": False, "motivo": MOTIVO_TRAVADO}
         except Exception as e:
-            return {"disponivel": True, "ativo": False, "motivo": f"erro: {type(e).__name__}"}
+            return {"disponivel": True, "ativo": False, "motivo": _errou(e)}
+        _erros = 0
         if not s or not (s["titulo"] or s["artista"]):
             res = {"disponivel": True, "ativo": False, "app": (s or {}).get("app", ""), "motivo": "nada carregado"}
         else:
@@ -265,6 +336,8 @@ def acao(nome: str, preferir: str = "Spotify") -> dict:
     b = _obter_backend()
     if b is None:
         return {"ok": False, "erro": "midia indisponivel"}
+    if _vazando():
+        return {"ok": False, "erro": _desligado}
     if time.monotonic() < _travado_ate:
         return {"ok": False, "erro": MOTIVO_TRAVADO}
     try:
@@ -273,6 +346,7 @@ def acao(nome: str, preferir: str = "Spotify") -> dict:
         _travou()
         return {"ok": False, "erro": MOTIVO_TRAVADO}
     except Exception as e:
+        _errou(e)
         return {"ok": False, "erro": type(e).__name__}
     with _lock:
         _cache["t"] = 0.0  # o proximo snapshot ja reflete a mudanca

@@ -170,17 +170,58 @@ def tocar(audio, sr: int) -> None:
 # ----------------------------------------------------------------- audio: STT
 _whisper = None
 _whisper_lock = threading.Lock()
+_whisper_uso = 0.0  # ultima vez que o modelo foi pedido (time.monotonic)
 
 
 def get_whisper():
-    global _whisper
+    global _whisper, _whisper_uso
     with _whisper_lock:
+        _whisper_uso = time.monotonic()
         if _whisper is None:
             from faster_whisper import WhisperModel
 
             log.info("carregando modelo STT %s", CFG["stt_model"])
             _whisper = WhisperModel(CFG["stt_model"], device="cpu", compute_type="int8")
         return _whisper
+
+
+def stt_liberar_min() -> float:
+    """Minutos sem uso ate liberar o modelo de voz da memoria (0 = nunca libera)."""
+    try:
+        return max(0.0, float(CFG.get("stt_liberar_min", 10)))
+    except (TypeError, ValueError):
+        return 10.0
+
+
+def liberar_whisper_ocioso(agora: float | None = None) -> bool:
+    """Solta o modelo de voz (~260 MB) se ficou parado mais que stt_liberar_min. Ele volta sozinho no proximo atalho,
+    carregando enquanto o senhor fala (~4 s, quase sempre escondidos na gravacao)."""
+    global _whisper
+    minutos = stt_liberar_min()
+    if not minutos or _whisper is None:
+        return False
+    agora = time.monotonic() if agora is None else agora
+    if agora - _whisper_uso < minutos * 60 or _busy.locked():
+        return False
+    with _whisper_lock:
+        if _whisper is None or agora - _whisper_uso < minutos * 60:
+            return False
+        _whisper = None
+    import gc
+
+    gc.collect()
+    log.info("modelo STT liberado da memoria (%.0f min sem uso)", minutos)
+    return True
+
+
+def zelador_memoria() -> None:
+    """Laco de fundo: de minuto em minuto libera o que ficou parado."""
+    while True:
+        time.sleep(60)
+        try:
+            liberar_whisper_ocioso()
+        except Exception:
+            log.exception("zelador de memoria")
 
 
 def record_until_silence() -> np.ndarray | None:
@@ -1867,6 +1908,8 @@ def voice_round() -> None:
     try:
         _status_cb("listening")
         aquecer_claude()  # abre o Claude enquanto voce fala: a resposta nao paga os ~2 s de abertura
+        if _whisper is None:  # o modelo de voz foi liberado por ociosidade: carrega enquanto voce fala
+            threading.Thread(target=get_whisper, daemon=True).start()
         beep(880)
         time.sleep(0.3)  # com microfone e caixas do notebook, o eco do bip nao pode entrar na calibracao do ruido
         audio = record_until_silence()
@@ -2680,6 +2723,7 @@ def run_tray() -> None:
         except ValueError:
             log.exception("atalho do painel invalido")
     threading.Thread(target=get_whisper, daemon=True).start()  # aquece o STT
+    threading.Thread(target=zelador_memoria, daemon=True, name="zelador").start()
     if CFG.get("tts_engine") == "kokoro":
         threading.Thread(target=get_kokoro, daemon=True).start()  # aquece a voz
     if CFG.get("greet_on_start"):

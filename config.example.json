@@ -23,6 +23,7 @@
   "trava_via_servico": true,
   "stt_model": "small",
   "stt_language": "pt",
+  "stt_liberar_min": 10,
   "mic_device": null,
   "speaker_device": null,
   "tts_engine": "kokoro",

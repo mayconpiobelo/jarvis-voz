@@ -316,24 +316,17 @@ fn main() {
                 }
             });
 
-            // Painel de widgets: carrega a pagina quando o Jarvis sobe e passa a mostrar/esconder
-            // conforme o Jarvis pedir (atalho global, bandeja ou botao), lembrando onde o usuario o deixou.
+            // Painel de widgets: mostra/esconde conforme o Jarvis pedir (atalho global, bandeja ou botao),
+            // lembrando onde o usuario o deixou. A pagina so existe enquanto o painel esta aberto: ao abrir
+            // carrega do zero (dados atualizados) e ao fechar vira uma pagina em branco, sem consultas nem
+            // memoria presa (antes ficava carregada e consultando o Jarvis o tempo todo, mesmo escondida).
             if let Some(painel) = app.get_webview_window("painel") {
                 let app_h = app.handle().clone();
                 let comp = Arc::clone(&comp);
                 std::thread::spawn(move || {
-                    let addr: SocketAddr = SERVIDOR.parse().expect("endereco");
-                    let mut carregado = false;
                     let mut ultimo_reset: Option<i64> = None;
                     loop {
                         std::thread::sleep(Duration::from_millis(100));
-                        if !carregado {
-                            if TcpStream::connect_timeout(&addr, Duration::from_millis(400)).is_ok() {
-                                let _ = painel.eval(&format!("window.location.replace('{}')", URL_PAINEL));
-                                carregado = true;
-                            }
-                            continue;
-                        }
 
                         // 1) Grava a posicao/tamanho depois que o usuario parou de mexer (0,5 s).
                         let (para_gravar, reler) = {
@@ -376,6 +369,9 @@ fn main() {
                                 c.visivel = true;
                                 c.sujo = false;
                             }
+                            // carrega a pagina antes de mostrar, para nao piscar uma janela vazia
+                            let _ = painel.eval(&format!("window.location.replace('{}')", URL_PAINEL));
+                            std::thread::sleep(Duration::from_millis(250));
                             aplicar_geometria(&app_h, &painel, &estado);
                             let _ = painel.show();
                             let _ = painel.set_focus();
@@ -392,6 +388,8 @@ fn main() {
                                 gravar_geometria(g);
                             }
                             let _ = painel.hide();
+                            // descarrega a pagina: para as consultas e devolve a memoria
+                            let _ = painel.eval("window.location.replace('about:blank')");
                         } else if reset_pedido && visivel {
                             // "Restaurar posicao": volta ao tamanho e canto padrao na hora, com o painel aberto
                             {

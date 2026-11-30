@@ -293,3 +293,53 @@ def test_sem_player_avisa(fake):
 def test_nao_sequestra_outros_pedidos(fake, frase):
     assert musica.responder(frase) is None
     assert fake.acoes == []
+
+
+def test_erro_rapido_do_windows_tambem_faz_descansar(monkeypatch):
+    # Bug real: com o servico de midia do Windows meio travado, cada consulta voltava na hora com "chamada cancelada";
+    # o modulo tentava de novo a cada 1,5 s e cada tentativa deixava recursos presos (Jarvis com 2,2 GB e 12 mil threads).
+    monkeypatch.setattr(musica, "PAUSA_ERRO", 5.0)
+
+    class Erro(Falso):
+        def __init__(self):
+            super().__init__()
+            self.chamadas = 0
+
+        def snapshot(self, preferir):
+            self.chamadas += 1
+            raise OSError("A chamada foi cancelada pelo filtro de mensagem.")
+
+    b = Erro()
+    musica.definir_backend(b)
+    try:
+        for _ in range(10):
+            s = musica.snapshot(validade=0)
+            assert s["disponivel"] and not s["ativo"] and s["motivo"] == "erro: OSError"
+        assert b.chamadas == 1                      # so a primeira foi ao Windows; as outras esperam o descanso
+        espera = musica._erro_ate - time.monotonic()
+        assert 4 < espera <= 5
+        musica._erro_ate = 0.0
+        musica.snapshot(validade=0)
+        assert 9 < musica._erro_ate - time.monotonic() <= 10   # dobra a cada erro seguido
+    finally:
+        musica.definir_backend(None)
+
+
+def test_erro_zera_quando_o_windows_volta(fake, monkeypatch):
+    musica._erros = 3
+    musica.snapshot(validade=0)
+    assert musica._erros == 0
+
+
+def test_trava_de_seguranca_desliga_a_musica_com_handles_demais(fake, monkeypatch):
+    monkeypatch.setattr(musica, "_handles", lambda: musica.LIMITE_HANDLES + 1)
+    s = musica.snapshot(validade=0)
+    assert s["disponivel"] is False and "segurança" in s["motivo"]
+    assert musica.acao("proxima")["ok"] is False and fake.acoes == []
+    monkeypatch.setattr(musica, "_handles", lambda: 10)      # continua desligada ate reiniciar o Jarvis
+    assert musica.snapshot(validade=0)["disponivel"] is False
+
+
+def test_contagem_de_handles_funciona_no_windows():
+    n = musica._handles()
+    assert n == 0 or 10 < n < musica.LIMITE_HANDLES
