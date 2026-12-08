@@ -24,6 +24,7 @@
   "stt_model": "small",
   "stt_language": "pt",
   "stt_liberar_min": 10,
+  "fim_da_fala_s": 1.0,
   "mic_device": null,
   "speaker_device": null,
   "tts_engine": "kokoro",
@@ -46,6 +47,7 @@
   "tts_voice": "Microsoft Maria Desktop",
   "tts_rate": 1,
   "max_spoken_chars": 700,
+  "falar_enquanto_pensa": true,
   "greet_on_start": false,
   "overlay": {
     "enabled": true,
@@ -143,6 +145,7 @@
     },
     "clima": {
       "enabled": true,
+      "voz": true,
       "cidade": "São Paulo",
       "lat": -23.55,
       "lon": -46.63

@@ -55,7 +55,10 @@ O `iniciar-jarvis.cmd` abre também um vigia que reabre o Jarvis em até ~10 s s
 - **Claude já aberto**: o Jarvis abre o Claude Code quando você aperta o atalho (enquanto ainda fala) e o mantém aberto entre os pedidos; ele fecha sozinho depois de 20 min sem uso. Uma pergunta simples cai de ~6 s para ~2–3 s. Em `config.json`: `claude_persistente` (padrão `true`), `claude_idle_minutes` (padrão `20`; o Claude aberto usa ~300 MB), e, se quiser, `claude_model` e `claude_effort` (`low`/`medium`/`high`).
 - **Memória enxuta**: o modelo de voz (Whisper, ~260 MB) sai da memória depois de `stt_liberar_min` minutos sem uso (padrão `10`; `0` mantém sempre carregado) e recarrega enquanto você fala no próximo atalho. O painel só fica carregado enquanto está aberto.
 - **Trava rápida**: a verificação de segurança antes de cada ferramenta virou uma chamada de ~30 ms ao próprio serviço (antes ~1,7 s por ferramenta).
-- **Respostas na hora, sem o Claude**: tarefas, música, “que horas são” e “que dia é hoje”.
+- **Fala enquanto pensa**: a voz começa na primeira frase pronta, sem esperar o Claude terminar a resposta; antes de pesquisar na web ou consultar a agenda, ele avisa na hora (“Vou pesquisar, senhor.”). Notícias: a primeira fala caiu de ~24 s para ~3,5 s; agenda, de ~17 s para ~7 s. Vale para as vozes Fish, Edge e Kokoro (`falar_enquanto_pensa`, padrão `true`).
+- **Tempo da sua cidade na hora**: “como está o tempo?”, “vai chover amanhã?”, “qual a temperatura?” respondem em menos de 1 s com o dado do painel (Open-Meteo), em vez de ~12 s de pesquisa na web. Outra cidade, alertas ou previsão da semana seguem para o Claude. Desliga com `painel.clima.voz: false`.
+- **Fim da fala mais rápido**: a gravação encerra depois de `fim_da_fala_s` segundos de silêncio (padrão `1.0`; era 1,3). Se o Jarvis cortar você no meio de uma pausa, aumente.
+- **Respostas na hora, sem o Claude**: tarefas, música, tempo, “que horas são” e “que dia é hoje”.
 
 ### Tarefas por voz
 “insira: *texto* na lista de tarefas” · “quais são as minhas tarefas” · “conclua a tarefa 2” · “remova a tarefa do contrato” · “desfazer”. Detalhes em [docs/TAREFAS.md](docs/TAREFAS.md).

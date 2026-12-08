@@ -45,7 +45,8 @@ def test_descrever_condicoes_e_noite():
 
 def test_resumir_arredonda_e_rejeita_lixo():
     r = clima.resumir(RESP, "Jundiaí")
-    assert r == {"ok": True, "cidade": "Jundiaí", "temp": 25, "condicao": "Parcialmente nublado", "icone": "nuvem-sol"}
+    assert r == {"ok": True, "cidade": "Jundiaí", "temp": 25, "condicao": "Parcialmente nublado", "icone": "nuvem-sol",
+                 "dias": []}
     assert clima.resumir({"current": {**RESP["current"], "is_day": 0}})["icone"] == "nuvem-lua"
     assert clima.resumir({"current": {"temperature_2m": -0.4, "weather_code": 0}})["temp"] == 0
     for lixo in ({}, None, {"current": None}, {"current": {"temperature_2m": "quente"}}, {"current": {"temperature_2m": 999}},
@@ -134,3 +135,46 @@ def test_so_as_coordenadas_da_cidade_vao_para_a_rede(monkeypatch):
     assert clima._http(-23.19, -46.9)["current"]["temperature_2m"] == 20
     assert visto["url"].startswith("https://api.open-meteo.com/") and "latitude=-23.19" in visto["url"]
     assert not any(k.lower() in ("authorization", "cookie") for k in visto["cab"])
+
+
+DIARIO = {**RESP, "daily": {"temperature_2m_max": [28.6, 26.2], "temperature_2m_min": [17.6, 16.9],
+                            "precipitation_probability_max": [80, 5], "weather_code": [80, 1]}}
+
+
+def test_previsao_de_hoje_e_amanha():
+    r = clima.resumir(DIARIO, "Jundiaí")
+    assert r["dias"] == [{"max": 29, "min": 18, "chuva": 80, "condicao": "Pancadas de chuva"},
+                         {"max": 26, "min": 17, "chuva": 5, "condicao": "Quase limpo"}]
+    assert clima.resumir({**RESP, "daily": {"temperature_2m_max": ["x"]}})["dias"][0]["max"] is None
+
+
+def _resp(frase, dados=None):
+    dados = dados if dados is not None else clima.resumir(DIARIO, "Jundiaí")
+    return clima.responder(frase, CFG, obter_dados=lambda cfg: dados)
+
+
+def test_voz_responde_o_tempo_da_cidade_na_hora():
+    r = _resp("Bom dia! Qual a previsão do tempo?")
+    assert r == ("Agora faz 25 graus em Jundiaí, parcialmente nublado. Hoje a máxima é de 29 graus e a mínima de 18 graus, "
+                 "com 80 por cento de chance de chuva, senhor.")
+    for f in ("como está o tempo", "vai chover hoje?", "qual a temperatura agora", "está frio lá fora?",
+              "como está o tempo em Jundiaí", "o tempo"):
+        assert _resp(f) and _resp(f).startswith("Agora faz 25 graus"), f
+    a = _resp("vai chover amanhã?")
+    assert a.startswith("Amanhã em Jundiaí, quase limpo, máxima de 26 graus e mínima de 17 graus") and "sem previsão de chuva" in a
+
+
+def test_voz_deixa_para_o_claude_o_que_nao_e_do_painel():
+    for f in ("previsão do tempo em São Paulo", "vai chover em Campinas amanhã", "tem alerta de tempestade hoje",
+              "previsão do tempo para a semana", "quanto tempo leva para chegar em Campinas", "tempo de resposta do servidor",
+              "qual a temperatura ideal do forno para pizza", "pausa a música"):
+        assert _resp(f) is None, f
+    assert _resp("como está o tempo", {"ok": False, "motivo": "sem rede"}) is None
+    assert clima.responder("como está o tempo", {**CFG, "voz": False}, obter_dados=lambda c: 1 / 0) is None
+    assert clima.responder("como está o tempo", {"cidade": "X"}, obter_dados=lambda c: 1 / 0) is None
+    assert clima.responder("como está o tempo", CFG, obter_dados=lambda c: 1 / 0) is None   # erro: segue para o Claude
+
+
+def test_voz_avisa_quando_o_dado_e_antigo():
+    d = {**clima.resumir(DIARIO, "Jundiaí"), "velho": True}
+    assert _resp("como está o tempo", d).endswith("segundo a última consulta, senhor.")

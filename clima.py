@@ -7,7 +7,9 @@ enquanto isso, mostra o ultimo dado (ate 6 h) em vez de sumir.
 from __future__ import annotations
 
 import json
+import re
 import threading
+import unicodedata
 import time
 import urllib.error
 import urllib.parse
@@ -53,7 +55,8 @@ def coordenadas(cfg: dict) -> tuple[float, float] | None:
 
 def _http(lat: float, lon: float) -> dict:
     q = urllib.parse.urlencode({"latitude": lat, "longitude": lon, "current": "temperature_2m,weather_code,is_day",
-                                "timezone": "auto"})
+                                "daily": "temperature_2m_max,temperature_2m_min,precipitation_probability_max,weather_code",
+                                "forecast_days": 2, "timezone": "auto"})
     req = urllib.request.Request(f"{URL}?{q}", headers={"User-Agent": "jarvis-voz-painel", "Accept": "application/json"})
     with urllib.request.urlopen(req, timeout=8) as r:  # noqa: S310 (URL fixa, https)
         return json.loads(r.read(200_000))
@@ -65,7 +68,28 @@ def resumir(dados: dict, cidade: str = "") -> dict:
     if isinstance(temp, bool) or not isinstance(temp, (int, float)) or not -60 <= temp <= 60:
         return {"ok": False, "motivo": "O serviço de clima não respondeu com a temperatura."}
     texto, icone = descrever(atual.get("weather_code"), bool(atual.get("is_day", 1)))
-    return {"ok": True, "cidade": cidade[:40], "temp": round(temp), "condicao": texto, "icone": icone}
+    return {"ok": True, "cidade": cidade[:40], "temp": round(temp), "condicao": texto, "icone": icone, "dias": _dias(dados)}
+
+
+def _num(v, lo: float, hi: float):
+    return round(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and lo <= v <= hi else None
+
+
+def _dias(dados: dict) -> list[dict]:
+    """Previsao de hoje e amanha: maxima, minima, chance de chuva (%) e condicao. Dado faltando vira None."""
+    d = dados.get("daily") if isinstance(dados, dict) else None
+    if not isinstance(d, dict):
+        return []
+    out = []
+    for i in range(2):
+        def v(k, i=i):
+            lista = d.get(k)
+            return lista[i] if isinstance(lista, list) and i < len(lista) else None
+        cod = v("weather_code")
+        out.append({"max": _num(v("temperature_2m_max"), -60, 60), "min": _num(v("temperature_2m_min"), -60, 60),
+                    "chuva": _num(v("precipitation_probability_max"), 0, 100),
+                    "condicao": descrever(cod)[0] if cod is not None else None})
+    return out
 
 
 class Clima:
@@ -114,3 +138,82 @@ _clima = Clima()
 
 def obter(cfg: dict) -> dict:
     return _clima.obter(cfg)
+
+
+# ------------------------------------------------------------------ por voz ("como esta o tempo?", "vai chover amanha?")
+# Responde na hora com o mesmo dado do painel, sem o Claude (que pesquisava na web e levava ~12 s). Pergunta sobre outra
+# cidade ou sobre alertas segue para o Claude.
+_PERGUNTA = re.compile(
+    r"previsao\s+do\s+tempo|(?:como|qual)\s+(?:esta|ta|vai\s+estar|vai\s+ficar|fica|sera|e|ficara)\s+o\s+(?:tempo|clima)"
+    r"|^(?:e\s+)?o\s+(?:tempo|clima)(?:\s+(?:hoje|agora|amanha))?$|vai\s+chover|chove\s+(?:hoje|amanha)"
+    r"|(?:qual\s+(?:e\s+)?)?a\s+temperatura(?:\s+(?:agora|hoje|amanha|la\s+fora|de\s+hoje|de\s+amanha))?$"
+    r"|(?:esta|ta)\s+(?:frio|calor|chovendo)|(?:vai\s+)?(?:fazer|faz)\s+(?:frio|calor)")
+_LUGAR = re.compile(r"\b(?:em|no|na|pra|para|de)\s+([a-z]+(?:\s+[a-z]+)?)")
+_NAO_LUGAR = {"hoje", "amanha", "agora", "casa", "aqui", "fora", "la", "tarde", "noite", "manha", "semana", "hoje a", "tempo"}
+
+
+def _norm(texto: str) -> str:
+    t = unicodedata.normalize("NFKD", texto.lower())
+    t = "".join(c for c in t if not unicodedata.combining(c))
+    return re.sub(r"[^a-z0-9%]+", " ", t).strip()
+
+
+def _outra_cidade(t: str, cidade: str) -> bool:
+    c = _norm(cidade)
+    if c and c in t:
+        return False
+    for m in _LUGAR.finditer(t):
+        palavra = m.group(1).split()[0]
+        if palavra not in _NAO_LUGAR and m.group(1) not in _NAO_LUGAR and palavra not in ("o", "a", "os", "as", "um", "uma"):
+            return True
+    return False
+
+
+def _graus(n) -> str:
+    return "1 grau" if n in (1, -1) else f"{n} graus"
+
+
+def fala(dados: dict, amanha: bool = False) -> str | None:
+    """Frase curta para falar; None se faltar o essencial."""
+    if not dados.get("ok"):
+        return None
+    cidade = dados.get("cidade") or "aqui"
+    dias = dados.get("dias") or []
+    dia = dias[1 if amanha else 0] if len(dias) > (1 if amanha else 0) else {}
+    partes = []
+    if amanha:
+        if dia.get("max") is None:
+            return None
+        cond = f", {dia['condicao'].lower()}" if dia.get("condicao") else ""
+        partes.append(f"Amanhã em {cidade}{cond}, máxima de {_graus(dia['max'])}")
+        if dia.get("min") is not None:
+            partes[-1] += f" e mínima de {_graus(dia['min'])}"
+    else:
+        partes.append(f"Agora faz {_graus(dados['temp'])} em {cidade}, {str(dados['condicao']).lower()}")
+        if dia.get("max") is not None:
+            partes[-1] += f". Hoje a máxima é de {_graus(dia['max'])}"
+            if dia.get("min") is not None:
+                partes[-1] += f" e a mínima de {_graus(dia['min'])}"
+    chuva = dia.get("chuva")
+    if chuva is not None:
+        partes.append("sem previsão de chuva" if chuva < 10 else f"com {chuva} por cento de chance de chuva")
+    texto = ", ".join(partes)
+    if dados.get("velho"):
+        texto += ", segundo a última consulta"
+    return texto + ", senhor."
+
+
+def responder(texto: str, cfg: dict, obter_dados: Callable[[dict], dict] | None = None) -> str | None:
+    """Resposta falada para perguntas sobre o tempo da cidade do config; None segue para o Claude."""
+    t = _norm(texto)
+    if not t or len(t) > 80 or not cfg.get("enabled", True) or not cfg.get("voz", True):
+        return None
+    if not _PERGUNTA.search(t) or "alerta" in t or "semana" in t or _outra_cidade(t, str(cfg.get("cidade") or "")):
+        return None
+    if coordenadas(cfg) is None:
+        return None
+    try:
+        dados = (obter_dados or obter)(cfg)
+    except Exception:  # noqa: BLE001 (sem clima: o Claude responde)
+        return None
+    return fala(dados, amanha="amanha" in t)

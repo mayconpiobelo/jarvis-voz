@@ -4,6 +4,7 @@ Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/); 
 
 ## [Não lançado]
 ### Adicionado
+- **Respostas mais rápidas (2)**: (1) **fala enquanto pensa**: o Jarvis lê o texto do Claude em tempo real (`--include-partial-messages`) e fala cada frase assim que fica pronta, em vez de esperar a resposta inteira; antes de pesquisar ou consultar a agenda ele avisa na hora (“Vou pesquisar, senhor.”). Medido: notícias 24 s → 3,5 s até a primeira fala; agenda 17 s → 7 s; perguntas diretas ~1 s antes. A lista de “Sources:” das pesquisas não é mais lida. (2) **Tempo por voz na hora**: “como está o tempo?”, “vai chover amanhã?” usam o Open-Meteo do painel (agora com máxima, mínima e chance de chuva de hoje e amanhã): ~12 s → <1 s. (3) O Whisper carrega sem consultar a internet quando já está baixado (~1,3 s a menos). (4) A gravação encerra após 1,0 s de silêncio (`fim_da_fala_s`, antes 1,3 s fixos).
 - **Painel rápido** flutuante (`Ctrl+Alt+T`) com widgets de Tarefas, Hoje, Jarvis, Atalhos e Sistema; segunda janela no app Tauri, posicionada na tela do mouse.
 - Atalhos de apps e links configuráveis (`painel.atalhos`), sem expor o alvo ao navegador.
 - Entrada de texto livre nas tarefas (prazo e prioridade) e comandos digitados no painel.

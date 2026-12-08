@@ -181,7 +181,10 @@ def get_whisper():
             from faster_whisper import WhisperModel
 
             log.info("carregando modelo STT %s", CFG["stt_model"])
-            _whisper = WhisperModel(CFG["stt_model"], device="cpu", compute_type="int8")
+            try:  # ja baixado: carrega sem perguntar ao Hugging Face (~1,3 s a menos, funciona sem internet)
+                _whisper = WhisperModel(CFG["stt_model"], device="cpu", compute_type="int8", local_files_only=True)
+            except Exception:
+                _whisper = WhisperModel(CFG["stt_model"], device="cpu", compute_type="int8")
         return _whisper
 
 
@@ -225,7 +228,10 @@ def zelador_memoria() -> None:
 
 
 def record_until_silence() -> np.ndarray | None:
-    silence_after = 1.3
+    try:  # silencio que encerra a gravacao (antes 1,3 s fixos)
+        silence_after = min(3.0, max(0.6, float(CFG.get("fim_da_fala_s", 1.0))))
+    except (TypeError, ValueError):
+        silence_after = 1.0
     give_up_if_no_speech = 6.0
     max_seconds = 30.0
     per_sec = SAMPLE_RATE / CHUNK
@@ -282,7 +288,8 @@ _tts_proc: subprocess.Popen | None = None
 _tts_lock = threading.Lock()
 
 
-def clean_for_speech(text: str) -> str:
+def clean_for_speech(text: str, limitar: bool = True) -> str:
+    text = re.split(r"(?:^|\n)\s*(?:Sources|Fontes)\s*:", text)[0]  # lista de links que a pesquisa na web acrescenta
     text = re.sub(r"```.*?```", " ", text, flags=re.S)
     text = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", text)
     text = re.sub(r"https?://\S+", " ", text)
@@ -290,7 +297,7 @@ def clean_for_speech(text: str) -> str:
     text = re.sub(r"^\s*[-+]\s+", "", text, flags=re.M)
     text = re.sub(r"\s+", " ", text).strip()
     limit = int(CFG.get("max_spoken_chars", 700))
-    if len(text) > limit:
+    if limitar and len(text) > limit:
         cut = text[:limit]
         end = max(cut.rfind(". "), cut.rfind("! "), cut.rfind("? "))
         text = (cut[: end + 1] if end > 200 else cut) + " O restante esta salvo no arquivo."
@@ -713,18 +720,19 @@ def speak_fish(text: str) -> None:
 
 
 def _falar_frases(text: str, gerar) -> None:
-    """Gera a proxima frase enquanto toca a atual; toque no atalho interrompe.
-    `gerar(frase)` devolve (audio, sr)."""
-    import queue
-    import time
+    _falar_iter(split_sentences(text), gerar)
 
+
+def _falar_iter(frases, gerar, ao_comecar=None) -> None:
+    """Gera a proxima frase enquanto toca a atual; toque no atalho interrompe.
+    `frases` pode ir chegando aos poucos (fala em fluxo); `gerar(frase)` devolve (audio, sr)."""
     import sounddevice as sd
 
     q: queue.Queue = queue.Queue(maxsize=2)
 
     def producer() -> None:
         try:
-            for s in split_sentences(text):
+            for s in frases:
                 if _stop.is_set():
                     break
                 q.put(gerar(s))
@@ -745,6 +753,12 @@ def _falar_frases(text: str, gerar) -> None:
                 continue  # esvazia a fila para o produtor terminar
             audio, sr = item
             env = frame_envelope(audio, sr)
+            if ao_comecar is not None:
+                try:
+                    ao_comecar()
+                except Exception:
+                    log.exception("ao_comecar")
+                ao_comecar = None
             tocar(audio, sr)
             t0 = time.time()
             end = t0 + len(audio) / sr + 0.05
@@ -772,6 +786,77 @@ def speak(text: str) -> None:
         except Exception:
             log.exception("%s falhou; usando voz do Windows", motor)
     speak_sapi(text)
+
+
+class FalaContinua:
+    """Fala a resposta do Claude ENQUANTO ela chega: cada frase completa vai para a voz sem esperar o resto da resposta
+    (antes o Jarvis esperava o texto inteiro e so entao gerava a primeira frase). Recebe os pedacos com `texto()`,
+    `fim_de_bloco()` fecha o bloco atual e `terminar()` espera acabar de falar."""
+
+    _FIM_FRASE = re.compile(r"(?<=[.!?])\s+|\n+")
+    _FONTES = re.compile(r"^\s*(?:Sources|Fontes)\s*:", re.I)
+
+    def __init__(self, gerar, ao_comecar=None, limite: int | None = None) -> None:
+        self.gerar, self.ao_comecar = gerar, ao_comecar
+        self.limite = int(CFG.get("max_spoken_chars", 700)) if limite is None else limite
+        self.fila: queue.Queue = queue.Queue()
+        self.buf = ""
+        self.falado = 0        # letras ja mandadas para a voz
+        self.parou = False     # chegou nas fontes da pesquisa ou passou do limite: o resto nao e falado
+        self.primeira = True
+        self.thread: threading.Thread | None = None
+
+    @property
+    def iniciou(self) -> bool:
+        return self.thread is not None
+
+    def texto(self, pedaco: str) -> None:
+        self.buf += pedaco
+        while True:
+            m = self._FIM_FRASE.search(self.buf)
+            if not m:
+                return
+            frase, self.buf = self.buf[:m.start()], self.buf[m.end():]
+            self._frase(frase)
+
+    def fim_de_bloco(self) -> None:
+        frase, self.buf = self.buf, ""
+        self._frase(frase)
+
+    def _frase(self, bruto: str) -> None:
+        if self.parou or not bruto.strip():
+            return
+        if self._FONTES.match(bruto):
+            self.parou = True
+            return
+        t = clean_for_speech(bruto, limitar=False)
+        if not t:
+            return
+        if self.falado + len(t) > self.limite and self.falado:
+            self.parou = True
+            t = "O restante esta salvo no arquivo."
+        self.falado += len(t)
+        partes = _split_long(t, 70) if self.primeira else _split_long(t)  # primeiro trecho curto: a voz comeca antes
+        self.primeira = False
+        for p in partes:
+            self.fila.put(p)
+        if self.thread is None:
+            self.thread = threading.Thread(target=_falar_iter, args=(self._frases(), self.gerar, self.ao_comecar),
+                                           daemon=True)
+            self.thread.start()
+
+    def _frases(self):
+        while True:
+            p = self.fila.get()
+            if p is None:
+                return
+            yield p
+
+    def terminar(self) -> None:
+        self.fim_de_bloco()
+        self.fila.put(None)
+        if self.thread is not None:
+            self.thread.join()
 
 
 def stop_speaking() -> bool:
@@ -857,6 +942,19 @@ def _claude_env() -> dict:
     return {k: v for k, v in os.environ.items() if k in keep or not re.match(r"^(CLAUDE|ANTHROPIC)", k, re.I)}
 
 
+AVISO_FLUXO = (
+    " FALA EM TEMPO REAL: TODO texto que voce escreve e falado na hora, inclusive entre uma ferramenta e outra. Por isso: "
+    "(1) antes da PRIMEIRA ferramenta demorada (pesquisa na web, agenda, e-mail), escreva so UMA frase curtissima dizendo o "
+    "que vai fazer (ex.: 'Vou pesquisar, senhor.'); (2) entre ferramentas nao escreva nada; (3) a resposta ao senhor vem uma "
+    "unica vez, no fim, depois de TODAS as ferramentas (inclusive a de salvar o detalhe em arquivo), sem repetir o aviso e "
+    "sem comentar o que ja foi dito. Perguntas que voce responde sem ferramentas: responda direto, sem aviso."
+)
+
+
+def falar_enquanto_pensa() -> bool:
+    return bool(CFG.get("falar_enquanto_pensa", True)) and CFG.get("tts_engine", "sapi") in ("fish", "edge", "kokoro")
+
+
 def _claude_args(state: dict) -> tuple[list[str], str]:
     """Flags do Claude Code (sem a entrada) e o id da sessao."""
     sid = state.get("session_id")
@@ -866,7 +964,8 @@ def _claude_args(state: dict) -> tuple[list[str], str]:
         "--output-format", "stream-json", "--verbose",
         "--permission-mode", CFG["permission_mode"],
         "--append-system-prompt",
-        CFG["persona"].replace("{dono}", CFG.get("owner_name", "o usuario")) + tarefas_prompt(),
+        CFG["persona"].replace("{dono}", CFG.get("owner_name", "o usuario")) + tarefas_prompt()
+        + (AVISO_FLUXO if falar_enquanto_pensa() else ""),
         "--disallowedTools", ",".join(deny_list()),
     ]
     for d in CFG.get("add_dirs", []):
@@ -878,6 +977,8 @@ def _claude_args(state: dict) -> tuple[list[str], str]:
         args += ["--model", str(CFG["claude_model"])]
     if CFG.get("claude_effort"):
         args += ["--effort", str(CFG["claude_effort"])]
+    if falar_enquanto_pensa():
+        args += ["--include-partial-messages"]  # pedacos do texto em tempo real: a voz comeca antes do fim da resposta
     if sid and state.get("started"):
         args += ["--resume", sid]
     else:
@@ -886,13 +987,23 @@ def _claude_args(state: dict) -> tuple[list[str], str]:
     return args, sid
 
 
-def _acompanhar_evento(ev: dict, tools: list | None = None) -> dict | None:
+def _acompanhar_evento(ev: dict, tools: list | None = None, ao_texto=None) -> dict | None:
     """Mostra as ferramentas em uso (esfera/painel); devolve o evento se for o resultado final.
-    `tools` e uma lista propria (celular); sem ela, usa a do Jarvis local, que o celular nunca deve tocar."""
+    `tools` e uma lista propria (celular); sem ela, usa a do Jarvis local, que o celular nunca deve tocar.
+    `ao_texto` (fala em fluxo) recebe os pedacos de texto e, com None, o aviso de fim de um bloco."""
     if tools is None:
         tools = CURRENT["tools"]
     kind = ev.get("type")
-    if kind == "assistant":
+    if kind == "stream_event" and ao_texto is not None:
+        e = ev.get("event") or {}
+        try:
+            if e.get("type") == "content_block_delta" and (e.get("delta") or {}).get("type") == "text_delta":
+                ao_texto(str(e["delta"].get("text") or ""))
+            elif e.get("type") == "content_block_stop":
+                ao_texto(None)
+        except Exception:
+            log.exception("fala em fluxo")
+    elif kind == "assistant":
         for blk in (ev.get("message") or {}).get("content") or []:
             if isinstance(blk, dict) and blk.get("type") == "tool_use":
                 tools.append({"id": blk.get("id"), "label": tool_label(blk.get("name", "")), "done": False})
@@ -1017,7 +1128,7 @@ class SessaoClaude:
                 self.fechar()
                 return
 
-    def perguntar(self, args: list[str], env: dict, prompt: str, timeout: float) -> tuple[dict | None, str]:
+    def perguntar(self, args: list[str], env: dict, prompt: str, timeout: float, ao_texto=None) -> tuple[dict | None, str]:
         """Envia o pedido e espera o resultado: (evento_result, erro). Reabre o processo se ele morreu antes de agir."""
         with self.lock:
             erro = ""
@@ -1048,7 +1159,7 @@ class SessaoClaude:
                         continue
                     if ev is None:
                         break
-                    r = _acompanhar_evento(ev, self.ferramentas)
+                    r = _acompanhar_evento(ev, self.ferramentas, ao_texto)
                     if r is not None:
                         self.uso = time.time()
                         return r, ""
@@ -1083,7 +1194,7 @@ def reiniciar_conversa() -> None:
     _sessao.fechar()
 
 
-def _uma_vez(args: list[str], env: dict, prompt: str) -> tuple[dict | None, str]:
+def _uma_vez(args: list[str], env: dict, prompt: str, ao_texto=None) -> tuple[dict | None, str]:
     """Modo antigo (claude_persistente=false): um processo novo por pedido."""
     proc = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                             cwd=expand_path(CFG["workdir"]), env=env, creationflags=NO_WINDOW)
@@ -1103,7 +1214,7 @@ def _uma_vez(args: list[str], env: dict, prompt: str) -> tuple[dict | None, str]
                 ev = json.loads(raw)
             except ValueError:
                 continue
-            r = _acompanhar_evento(ev)
+            r = _acompanhar_evento(ev, None, ao_texto)
             if r is not None:
                 data = r
     finally:
@@ -1112,7 +1223,10 @@ def _uma_vez(args: list[str], env: dict, prompt: str) -> tuple[dict | None, str]
     return data, b"".join(err_chunks).decode("utf-8", errors="replace").strip()
 
 
-def ask_claude(text: str, confirmed: bool = False) -> str:
+FALHA_CLAUDE = "Nao consegui falar com o Claude. Veja o arquivo de log."
+
+
+def ask_claude(text: str, confirmed: bool = False, ao_texto=None) -> str:
     state = load_state()
     args, sid = _claude_args(state)
     env = _claude_env()
@@ -1132,9 +1246,9 @@ def ask_claude(text: str, confirmed: bool = False) -> str:
         log.exception("nao consegui preparar o token de confirmacao")
     try:
         if CFG.get("claude_persistente", True):
-            data, err = _sessao.perguntar(args, env, prompt, float(CFG.get("timeout_seconds", 300)))
+            data, err = _sessao.perguntar(args, env, prompt, float(CFG.get("timeout_seconds", 300)), ao_texto)
         else:
-            data, err = _uma_vez(args, env, prompt)
+            data, err = _uma_vez(args, env, prompt, ao_texto)
     finally:
         try:
             TOKEN.unlink(missing_ok=True)
@@ -1142,7 +1256,7 @@ def ask_claude(text: str, confirmed: bool = False) -> str:
             pass
     if data is None:
         log.error("claude falhou: %s", err[:500])
-        return "Nao consegui falar com o Claude. Veja o arquivo de log."
+        return FALHA_CLAUDE
     state.update(session_id=data.get("session_id", sid), started=True)
     save_state(state)
     result = (data.get("result") or "").strip()
@@ -1861,6 +1975,8 @@ def handle_text(text: str) -> None:
 
             local, rotulo = relogio.responder(text), "Relógio"
         if local is None:
+            local, rotulo = responder_clima(text), "Clima"
+        if local is None:
             local, rotulo = responder_musica(text), "Música"
         if local is not None:
             CURRENT.update(heard=text, reply=local, tools=[{"id": "local", "label": rotulo, "done": True}])
@@ -1884,11 +2000,28 @@ def handle_text(text: str) -> None:
     def ticker() -> None:
         beep(520, 70)
         while not done.wait(interval):
-            beep(520, 70)
+            if not _speaking.is_set():  # ja falando uma parte da resposta: sem tique por cima da voz
+                beep(520, 70)
+
+    fala = None
+    t0 = time.time()
+    if falar_enquanto_pensa():
+        try:
+            def comecou() -> None:
+                log.info("voz comecou %.1f s depois da pergunta", time.time() - t0)
+                _status_cb("speaking")
+
+            fala = FalaContinua(_gerador_de_voz(), ao_comecar=comecou)
+        except Exception:
+            log.exception("sem fala em fluxo; falo no fim")
+
+    def ao_texto(pedaco: str | None) -> None:
+        if fala is not None:
+            fala.texto(pedaco) if pedaco is not None else fala.fim_de_bloco()
 
     threading.Thread(target=ticker, daemon=True).start()
     try:
-        reply = ask_claude(prompt, confirmed=confirmed)
+        reply = ask_claude(prompt, confirmed=confirmed, ao_texto=ao_texto if fala is not None else None)
     finally:
         done.set()
     add_history(pergunta=text, resposta=reply)
@@ -1897,8 +2030,16 @@ def handle_text(text: str) -> None:
         log.info("aguardando confirmacao por voz")
     CURRENT["reply"] = reply[:900]
     _status_cb("speaking")
-    log.info("falando resposta (%d chars)", len(reply))
-    speak(reply)
+    if fala is not None and fala.iniciou:
+        log.info("resposta completa em %.1f s (fala em fluxo, %d chars)", time.time() - t0, len(reply))
+        fala.terminar()
+        if reply == FALHA_CLAUDE:
+            speak(reply)
+    else:
+        if fala is not None:
+            fala.terminar()
+        log.info("falando resposta (%d chars)", len(reply))
+        speak(reply)
     log.info("fala concluida")
 
 
@@ -2008,6 +2149,17 @@ def uso_claude_ligado() -> bool:
 
 def clima_cfg() -> dict:
     return painel_cfg().get("clima", {})
+
+
+def responder_clima(texto: str) -> str | None:
+    """"Como esta o tempo?" na hora, com o dado do painel (Open-Meteo), em vez de ~12 s de pesquisa na web pelo Claude."""
+    try:
+        import clima
+
+        return clima.responder(texto, clima_cfg())
+    except Exception:
+        log.exception("clima por voz")
+        return None
 
 
 def responder_musica(texto: str) -> str | None:
