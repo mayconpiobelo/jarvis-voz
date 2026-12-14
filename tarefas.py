@@ -49,7 +49,13 @@ def norm(texto: str) -> str:
 
 
 def _limpa(texto: str) -> str:
-    return re.sub(r"\s+", " ", texto).strip(" \t\r\n.,;:!?-")
+    """Espacos e pontuacao solta nas pontas. "?" e "!" ficam: sao parte do que o senhor digitou ("orçamento ??")."""
+    return re.sub(r"\s+", " ", texto).strip(" \t\r\n.,;:-")
+
+
+def _mesma(texto: str) -> str:
+    """Chave para achar tarefa repetida. Texto so de simbolos ("??", emojis) nao tem letras: compara como esta."""
+    return norm(texto) or texto.casefold()
 
 
 # ------------------------------------------------------------------ armazenamento
@@ -104,7 +110,7 @@ class Tarefas:
         texto = _limpa(texto)
         dados = self._ler()
         for t in dados["tarefas"]:
-            if t["status"] == "aberta" and norm(t["texto"]) == norm(texto):
+            if t["status"] == "aberta" and _mesma(t["texto"]) == _mesma(texto):
                 return t, False
         agora = self.agora().isoformat(timespec="seconds")
         t = {"id": dados["proximo_id"], "texto": texto, "status": "aberta",
@@ -422,6 +428,7 @@ def responder(texto: str, lista: Tarefas) -> str | None:
         return None
     if tipo == "ok":
         texto_t, prazo, prio = extrair_prazo_prioridade(resto, hoje)
+        texto_t = texto_t.rstrip(" .!?")  # falando, a pontuacao no fim e do transcritor, nao do senhor
         if not texto_t:
             return "Qual é a tarefa, senhor?"
         tarefa, criada = lista.adicionar(texto_t, prazo=prazo, prioridade=prio)

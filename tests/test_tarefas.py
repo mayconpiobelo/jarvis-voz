@@ -362,3 +362,20 @@ def test_formas_faladas_de_concluir(lista_tres, frase, sobra):
 def test_frases_parecidas_nao_viram_comando_de_tarefa(lista_tres, frase):
     assert tarefas.responder(frase, lista_tres) is None
     assert len(lista_tres.abertas()) == 3
+
+
+def test_digitado_mantem_interrogacao_exclamacao_e_simbolos(tmp_path):
+    # Bug real: "??" sumia do campo sem criar nada, e "orçamento ??" virava "orçamento".
+    lista = tarefas.Tarefas(tmp_path / "t.json")
+    for texto in ("??", "orçamento da SE Bertioga ??", "ligar para o João!", "✅", "⚠️"):
+        msg, mudou, _ = tarefas.entrada_do_painel(lista, texto, "")
+        assert mudou and msg.startswith("Anotado"), (texto, msg)
+    assert {t["texto"] for t in lista.abertas()} == {"??", "orçamento da SE Bertioga ??", "ligar para o João!", "✅", "⚠️"}
+    assert tarefas.entrada_do_painel(lista, "??", "")[0].startswith("Já consta")
+
+
+def test_por_voz_a_pontuacao_do_transcritor_sai(tmp_path):
+    lista = tarefas.Tarefas(tmp_path / "t.json")
+    tarefas.responder("Anote comprar pão?", lista)
+    tarefas.responder("Nova tarefa revisar contrato!", lista)
+    assert {t["texto"] for t in lista.abertas()} == {"comprar pão", "revisar contrato"}
