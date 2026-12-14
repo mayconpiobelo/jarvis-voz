@@ -2536,6 +2536,17 @@ def start_history_server() -> None:
                     CURRENT["rev"] += 1
                 return self._send(200, json.dumps({"ok": True, "mensagem": msg, "pergunta": pergunta}, ensure_ascii=False).encode("utf-8"),
                                   "application/json; charset=utf-8")
+            if path == "/api/tarefas/editar":
+                try:
+                    tarefa, situacao = tarefas_lista().editar(int(corpo.get("id")), str(corpo.get("texto", ""))[:300])
+                except (TypeError, ValueError):
+                    return self._send(404, b'{"ok":false}', "application/json")
+                if situacao == "ok":
+                    CURRENT["rev"] += 1
+                msg = {"ok": "Alterada: " + (tarefa or {}).get("texto", ""), "igual": "", "vazio": "O texto não pode ficar vazio.",
+                       "repetida": "Já existe uma tarefa igual.", "nao_achei": "Essa tarefa não está mais aberta."}[situacao]
+                return self._send(200, json.dumps({"ok": situacao in ("ok", "igual"), "mensagem": msg}, ensure_ascii=False).encode("utf-8"),
+                                  "application/json; charset=utf-8")
             if path == "/api/tarefas/remover":
                 try:
                     lista = tarefas_lista()

@@ -83,6 +83,7 @@
   .chip { font-size: 10.5px; font-weight: 600; padding: 1px 8px; border-radius: 99px; background: rgba(255,255,255,.07); color: var(--muted); }
   .chip.hoje { background: rgba(251,191,36,.15); color: var(--warn); } .chip.atras { background: rgba(251,113,133,.16); color: var(--bad); }
   .chip.amanha { background: rgba(77,213,255,.14); color: var(--ac1); } .chip.alta { background: rgba(251,191,36,.12); color: var(--warn); }
+  .edit { width: 100%; background: rgba(0,0,0,.28); color: var(--text); font: inherit; font-weight: 600; border: 1px solid rgba(77,213,255,.6); border-radius: 8px; padding: 3px 8px; outline: none; user-select: text; }
   .rm { opacity: 0; border: 0; background: transparent; color: var(--faint); cursor: pointer; width: 22px; height: 22px; border-radius: 7px; flex: none; font-size: 11px; }
   .rm:hover { color: var(--bad); background: rgba(251,113,133,.14); } .rm:focus-visible { opacity: 1; }
   .vazio { color: var(--faint); text-align: center; padding: 22px 8px; }
@@ -323,7 +324,33 @@
   }
   function avisar(msg, erro) { const a = $('aviso'); a.textContent = msg || ''; a.className = 'aviso' + (erro ? ' erro' : ''); clearTimeout(avisar.t); if (msg) avisar.t = setTimeout(() => a.textContent = '', 3500); }
 
+  let editando = null;   // id da tarefa em edicao: enquanto isso a lista nao e redesenhada (perderia o que esta sendo digitado)
+  function editar(t) {
+    if (editando !== null || !t) return;
+    const i = dados.abertas.findIndex(x => x.id === t.id), row = document.querySelectorAll('#lista .tarefa:not(.feita)')[i]; if (!row) return;
+    editando = t.id; sel = i; marcar();
+    const tx = row.querySelector('.tx'), campo = el('input', 'edit'); campo.value = t.texto; campo.maxLength = 300;
+    campo.setAttribute('aria-label', 'Editar tarefa (Enter salva, Esc cancela)'); tx.replaceWith(campo); campo.focus(); campo.setSelectionRange(campo.value.length, campo.value.length);
+    let fechado = false;
+    const terminar = async salvar => {
+      if (fechado) return; fechado = true;
+      const texto = campo.value.trim();
+      if (salvar && texto && texto !== t.texto) {
+        const r = await post('/api/tarefas/editar', { id: t.id, texto });
+        if (r.mensagem) avisar(r.mensagem, !r.ok); else if (!r.ok) avisar('Não consegui salvar.', true);
+      }
+      editando = null; await carregar();
+    };
+    campo.addEventListener('keydown', ev => {
+      ev.stopPropagation();   // as teclas da lista (Espaco conclui, Delete remove, Esc fecha o painel) nao valem aqui
+      if (ev.key === 'Enter') { ev.preventDefault(); terminar(true); }
+      if (ev.key === 'Escape') { ev.preventDefault(); terminar(false); }
+    });
+    campo.addEventListener('blur', () => terminar(true));
+  }
+
   function render() {
+    if (editando !== null) return;
     const lista = $('lista'); lista.replaceChildren();
     const ab = dados.abertas; $('nAbertas').textContent = ab.length;
     if (!ab.length) lista.append(el('div', 'vazio', 'Nenhuma tarefa aberta. Digite abaixo e aperte Enter.'));
@@ -333,10 +360,12 @@
       const ck = el('button', 'ck'); ck.type = 'button'; ck.setAttribute('aria-label', 'Concluir: ' + t.texto); ck.innerHTML = '<svg viewBox="0 0 24 24"><path d="M5 12l5 5 9-10"/></svg>';
       ck.onclick = () => concluir(t, row);
       const corpo = el('div', 'corpo'); corpo.append(el('div', 'tx', t.texto));
+      corpo.title = 'Dois cliques ou F2 para editar';
       const chips = []; if (t.prioridade === 'alta') chips.push(['prioridade alta', 'alta']); if (t.prazo) chips.push(fmtPrazo(t.prazo));
       if (chips.length) { const m = el('div', 'chips'); chips.forEach(([x, c]) => m.append(el('span', 'chip ' + c, x))); corpo.append(m); }
       const rm = el('button', 'rm', '✕'); rm.type = 'button'; rm.title = 'Remover'; rm.setAttribute('aria-label', 'Remover: ' + t.texto); rm.onclick = () => remover(t);
       row.onclick = ev => { if (ev.target === row || ev.target.closest('.corpo')) { sel = i; marcar(); } };
+      row.ondblclick = ev => { if (!ev.target.closest('button, .edit')) editar(t); };   // a linha inteira, menos os botoes
       row.append(ck, corpo, rm); lista.append(row);
     });
     const c = dados.concluidas;
@@ -583,6 +612,7 @@
   addEventListener('blur', () => { if (focada && !pinned) setTimeout(() => { if (!document.hasFocus()) fechar(); }, 180); });
   document.addEventListener('keydown', ev => {
     const emEntrada = document.activeElement === $('entrada');
+    if (ev.key === 'F2' && sel >= 0 && editando === null) { ev.preventDefault(); editar(dados.abertas[sel]); return; }
     if (ev.key === 'Escape' && !$('quando').hidden) { fecharQuando(); $('entrada').focus(); return; }
     if (ev.key === 'Escape') { if (emEntrada && $('entrada').value) { $('entrada').value = ''; return; } if (pinned) { post('/api/painel/fechar'); } else fechar(); return; }
     if (!emEntrada && ev.key === '/') { ev.preventDefault(); $('entrada').focus(); return; }

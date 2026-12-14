@@ -8,7 +8,7 @@ Ctrl+Alt+J → microfone → Whisper (local) → Claude Code (suas ferramentas) 
 
 - **Esfera flutuante** (overlay): aparece sozinha no canto da tela enquanto ele ouve, pensa e fala; não rouba o foco e os cliques passam por ela.
 - **Janela completa**: esfera, etapas (Microfone → Whisper → Claude → Voz), ferramentas em uso, legendas, histórico e **tarefas**.
-- **Painel rápido** (`Ctrl+Alt+T`): painel flutuante de widgets, com **Tarefas** (campo “Nova tarefa”, concluir com um clique), **Hoje** (com a temperatura e o tempo da sua cidade, CPU e memória), **Claude** (quanto você já usou da sessão de 5 h e da semana, e quando cada uma reinicia, como na tela de uso do claude.ai), **Música** (Spotify: capa, progresso e controles), **Jarvis** e **Atalhos** (apps e links seus).
+- **Painel rápido** (`Ctrl+Alt+T`): painel flutuante de widgets, com **Tarefas** (campo “Nova tarefa”, concluir com um clique, editar com dois cliques ou `F2`), **Hoje** (com a temperatura e o tempo da sua cidade, CPU e memória), **Claude** (quanto você já usou da sessão de 5 h e da semana, e quando cada uma reinicia, como na tela de uso do claude.ai), **Música** (Spotify: capa, progresso e controles), **Jarvis** e **Atalhos** (apps e links seus).
 - **Trava de segurança**: o que envia, publica ou mexe fora da sua pasta só acontece depois de você dizer **“confirma”**; apagar e comandos destrutivos ficam bloqueados.
 - **Lista de tarefas por voz**: *“Jarvis, insira: atualizar workload geral na lista de tarefas.”*
 - **Jarvis no celular** (opcional, desligado por padrão): um app web instalável na tela inicial do iPhone/Android, com esfera, conversa por voz ou texto (na mesma voz do PC), painel (clima, PC, uso do Claude, tarefas, música) e tarefas, mais um widget de tarefas para o iPhone. Fala com o seu PC pelo Tailscale. Por padrão só **consulta**; no modo `completo` age como o Jarvis do PC (e-mail, agenda, arquivos), com **Confirmar** na tela para tudo que sai para fora. Veja [docs/CELULAR.md](docs/CELULAR.md).
@@ -37,7 +37,7 @@ O script cria o `.venv`, instala as dependências, copia `config.example.json` �
 | Falar | `Ctrl+Alt+J` (configurável), fale; ele para quando você silencia |
 | Interromper a fala | Apertar o atalho de novo |
 | Confirmar/cancelar | Dizer “confirma”/“sim” ou “não”/“cancela” depois que ele perguntar |
-| Painel rápido | `Ctrl+Alt+T` (configurável em `painel.hotkey`); `Esc` fecha; 📌 fixa na tela; arraste a barra de cima para mover e as bordas para redimensionar (ele lembra o lugar; duplo clique na barra restaura); as setas navegam pelas tarefas, `Espaço` conclui, `Delete` remove, `Ctrl+Z` desfaz |
+| Painel rápido | `Ctrl+Alt+T` (configurável em `painel.hotkey`); `Esc` fecha; 📌 fixa na tela; arraste a barra de cima para mover e as bordas para redimensionar (ele lembra o lugar; duplo clique na barra restaura); as setas navegam pelas tarefas, `F2` (ou dois cliques) edita, `Espaço` conclui, `Delete` remove, `Ctrl+Z` desfaz |
 | Janela completa | Menu da bandeja → *Abrir histórico*, ou `http://127.0.0.1:8765` (`H` detalhes, `L` histórico, `T` tarefas) |
 | Nova conversa | Dizer “nova conversa” ou menu da bandeja |
 | Iniciar com o Windows | Menu da bandeja → *Iniciar com o Windows* |

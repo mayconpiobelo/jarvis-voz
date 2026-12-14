@@ -379,3 +379,26 @@ def test_por_voz_a_pontuacao_do_transcritor_sai(tmp_path):
     tarefas.responder("Anote comprar pão?", lista)
     tarefas.responder("Nova tarefa revisar contrato!", lista)
     assert {t["texto"] for t in lista.abertas()} == {"comprar pão", "revisar contrato"}
+
+
+def test_editar_tarefa(tmp_path):
+    lista = tarefas.Tarefas(tmp_path / "t.json", agora=lambda: datetime(2026, 11, 23, 9, 0))
+    a, _ = lista.adicionar("revisar contrato", prazo="2026-11-25", prioridade="alta")
+    lista.adicionar("comprar café")
+    t, s = lista.editar(a["id"], "revisar contrato da SE ??")
+    assert s == "ok" and t["texto"] == "revisar contrato da SE ??" and t["prazo"] == "2026-11-25" and t["prioridade"] == "alta"
+    t, s = lista.editar(a["id"], "revisar contrato para amanhã")            # data no texto novo: vale a data
+    assert s == "ok" and t["texto"] == "revisar contrato" and t["prazo"] == "2026-11-24"
+    assert lista.editar(a["id"], "revisar contrato")[1] == "igual"
+    assert lista.editar(a["id"], "  ")[1] == "vazio"
+    assert lista.editar(a["id"], "Comprar café")[1] == "repetida"
+    assert lista.editar(999, "x")[1] == "nao_achei"
+    lista.concluir(lista.resolver("revisar")[0])
+    assert lista.editar(a["id"], "outra")[1] == "nao_achei"                 # concluida nao se edita
+
+
+def test_editar_pode_ser_desfeito(tmp_path):
+    lista = tarefas.Tarefas(tmp_path / "t.json")
+    a, _ = lista.adicionar("texto antigo")
+    lista.editar(a["id"], "texto novo")
+    assert lista.desfazer() and lista.abertas()[0]["texto"] == "texto antigo"

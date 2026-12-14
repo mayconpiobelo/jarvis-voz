@@ -178,6 +178,37 @@ class Tarefas:
                 return t
         return None
 
+    def editar(self, tarefa_id: int, texto: str) -> tuple[dict | None, str]:
+        """Troca o texto de uma tarefa aberta -> (tarefa, situacao): "ok", "igual", "vazio", "repetida" ou "nao_achei".
+        Se o novo texto trouxer data ou prioridade ("... para sexta urgente"), elas valem; senao, ficam as que ja estavam."""
+        dados = self._ler()
+        alvo = next((t for t in dados["tarefas"] if t["id"] == tarefa_id and t["status"] == "aberta"), None)
+        if alvo is None:
+            return None, "nao_achei"
+        novo = _limpa(texto)
+        if not novo:
+            return alvo, "vazio"
+        if novo == alvo["texto"]:
+            return alvo, "igual"
+        hoje = self.agora().date()
+        prazo, prio = None, "media"
+        if extrair_prazo_prioridade(alvo["texto"], hoje)[0] == _limpa(alvo["texto"]):  # o texto antigo nao tinha data no meio
+            limpo, prazo, prio = extrair_prazo_prioridade(novo, hoje)
+            if not limpo:  # so data/prioridade: mantem o texto e aplica o resto
+                limpo = alvo["texto"]
+            novo = limpo
+        for t in dados["tarefas"]:
+            if t is not alvo and t["status"] == "aberta" and _mesma(t["texto"]) == _mesma(novo):
+                return t, "repetida"
+        alvo["texto"] = novo
+        if prazo:
+            alvo["prazo"] = prazo
+        if prio != "media":
+            alvo["prioridade"] = prio
+        alvo["atualizada"] = self.agora().isoformat(timespec="seconds")
+        self._gravar(dados)
+        return alvo, "ok"
+
     def concluir(self, tarefa: dict) -> dict:
         return self._mudar(tarefa, "concluida")
 

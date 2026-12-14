@@ -427,3 +427,13 @@ def test_atalho_interno_do_painel_valida():
     assert jarvis.parse_hotkey("ctrl+alt+k") == (0x4000 | 0x2 | 0x1, 0x4B)
     assert jarvis.abrir_atalho({"tipo": "url", "alvo": "javascript:alert(1)"})["ok"] is False
     assert jarvis.abrir_atalho({"tipo": "desconhecido", "alvo": "x"})["ok"] is False
+
+
+def test_editar_tarefa_pelo_painel(srv):
+    lista = jarvis.tarefas_lista()
+    a, _ = lista.adicionar("texto antigo")
+    st, r = chamar(srv, "POST", "/api/tarefas/editar", {"id": a["id"], "texto": "texto novo ??"})[:2]
+    assert st == 200 and r["ok"] and next(t for t in lista.abertas() if t["id"] == a["id"])["texto"] == "texto novo ??"
+    assert chamar(srv, "POST", "/api/tarefas/editar", {"id": a["id"], "texto": " "})[1]["ok"] is False
+    assert chamar(srv, "POST", "/api/tarefas/editar", {"id": "x", "texto": "y"})[0] == 404
+    assert chamar(srv, "POST", "/api/tarefas/editar", {"id": a["id"], "texto": "z"}, host="evil.example")[0] == 403
