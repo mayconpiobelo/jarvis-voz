@@ -178,3 +178,50 @@ def test_voz_deixa_para_o_claude_o_que_nao_e_do_painel():
 def test_voz_avisa_quando_o_dado_e_antigo():
     d = {**clima.resumir(DIARIO, "Jundiaí"), "velho": True}
     assert _resp("como está o tempo", d).endswith("segundo a última consulta, senhor.")
+
+
+def _geo(*achados):
+    return lambda nome: {"results": list(achados)}
+
+
+CATA = {"name": "Cataguases", "country_code": "BR", "admin1": "Minas Gerais", "population": 66261,
+        "latitude": -21.38917, "longitude": -42.69667}
+
+
+def test_frases_de_mudanca_de_cidade():
+    ir = {"nesse momento estou em Cataguases - MG": "cataguases mg", "Jarvis, estou em Juiz de Fora": "juiz de fora",
+          "Bom dia Jarvis, agora eu tô em São José dos Campos": "sao jose dos campos"}
+    for frase, cidade in ir.items():
+        assert clima.comando_local(frase) == ("ir", cidade, False), frase
+    assert clima.comando_local("muda o clima para Ubá") == ("ir", "uba", True)
+    for f in ("voltei", "voltei para casa", "estou em casa", "Jarvis, estou de volta", "clima de casa", "muda o clima para casa"):
+        assert clima.comando_local(f) == ("casa", "", True), f
+    for f in ("estou em reunião", "estou em uma obra da ISA", "estou em casa do João amanhã cedo", "como está o tempo",
+              "estou com fome", "anote que estou em Cataguases e preciso ligar"):
+        assert clima.comando_local(f) is None, f
+
+
+def test_geocodificar_escolhe_a_cidade_certa():
+    assert clima.separar_uf("Cataguases - MG") == ("cataguases", "mg")
+    assert clima.separar_uf("São Paulo") == ("sao paulo", "")
+    r = clima.geocodificar("cataguases mg", _geo({**CATA, "admin1": "Bahia", "population": 999999}, CATA))
+    assert r == {"cidade": "Cataguases", "estado": "Minas Gerais", "lat": -21.39, "lon": -42.7}
+    assert clima.geocodificar("cataguases", _geo({**CATA, "country_code": "PT"})) is None
+    assert clima.geocodificar("cataguases", _geo({**CATA, "population": 100})) is None      # povoado sem o estado: nao
+    assert clima.geocodificar("cataguases mg", _geo({**CATA, "population": 100}))            # com o estado: sim
+    assert clima.geocodificar("catagua", _geo(CATA)) is None and clima.geocodificar("x", lambda n: {}) is None
+
+
+def test_mudar_de_cidade_e_voltar(tmp_path):
+    arq = tmp_path / "local.json"
+    assert clima.com_local(CFG, arq) == CFG
+    situacao, local = clima.mudar_local("Cataguases MG", arq, _geo(CATA))
+    assert situacao == "ok" and local["cidade"] == "Cataguases"
+    atual = clima.com_local(CFG, arq)
+    assert atual["cidade"] == "Cataguases" and atual["lat"] == -21.39 and atual["fora"] and atual["enabled"]
+    assert clima.mudar_local("nao existe", arq, _geo())[0] == "nao_achei"
+    assert clima.com_local(CFG, arq)["cidade"] == "Cataguases"                              # erro nao apaga a escolha
+    assert clima.mudar_local("x", arq, lambda n: (_ for _ in ()).throw(OSError()))[0] == "sem_rede"
+    assert clima.mudar_local("casa", arq)[0] == "casa" and clima.com_local(CFG, arq) == CFG
+    arq.write_text("lixo", encoding="utf-8")
+    assert clima.com_local(CFG, arq) == CFG

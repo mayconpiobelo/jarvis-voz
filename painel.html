@@ -112,7 +112,8 @@
   .barra { height: 4px; border-radius: 99px; background: rgba(255,255,255,.09); overflow: hidden; } .barra i { display: block; height: 100%; background: var(--grad); border-radius: 99px; transition: width .6s; }
   .clima { display: flex; align-items: center; gap: 8px; margin-top: 7px; font-size: 12px; color: var(--muted); min-width: 0; }
   .clima svg.i { width: 19px; height: 19px; color: var(--ac1); } .clima.dia svg.i { color: var(--warn); }
-  .clima b { color: var(--text); font-size: 16px; font-variant-numeric: tabular-nums; } .clima .ct { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .clima b { color: var(--text); font-size: 16px; font-variant-numeric: tabular-nums; } .clima .ct { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; } .clima .ct:hover { color: var(--text); }
+  .clima .edit { flex: 1; min-width: 0; font-size: 12px; }
   .hojeinfo { font-size: 12px; color: var(--muted); margin: 6px 0 8px; } .hojeinfo b { color: var(--text); } .hojeinfo .r { color: var(--bad); }
   .mini { display: grid; grid-template-columns: 30px 1fr 32px; gap: 8px; align-items: center; font-size: 10.5px; color: var(--muted); font-weight: 700; letter-spacing: .08em; margin-top: 4px; }
   .mini span:last-child { text-align: right; color: var(--text); font-variant-numeric: tabular-nums; }
@@ -438,16 +439,36 @@
     tempestade: '<path d="M7 14a4 4 0 01-.5-8 5.5 5.5 0 0110.7 1.3A3.4 3.4 0 0117 14"/><path d="M12.5 12l-2.5 4h3.5l-2.5 4.5"/>',
     neve: '<path d="M7 15a4 4 0 01-.5-8 5.5 5.5 0 0110.7 1.3A3.4 3.4 0 0117 15H7z"/><path d="M8 19h.01M12 20.5h.01M16 19h.01"/>',
   };
+  let cidadeEditando = false;
   async function lerClima() {
-    if (oculto()) return;
+    if (oculto() || cidadeEditando) return;
     let c; try { c = await get('/api/clima'); } catch { return; }
-    const box = $('clima'); box.hidden = !c.ok; if (!c.ok) return;
+    if (cidadeEditando) return;
+    const box = $('clima'); box.hidden = !c.ok && !c.fora; if (box.hidden) return;
     $('cIco').innerHTML = CLIMA[c.icone] || CLIMA.nuvem;
     box.classList.toggle('dia', c.icone === 'sol' || c.icone === 'nuvem-sol');
-    $('cTemp').textContent = c.temp + '°C'; $('cTxt').textContent = c.condicao + (c.cidade ? ' · ' + c.cidade : '');
+    $('cTemp').textContent = c.ok ? c.temp + '°C' : ''; $('cTxt').textContent = c.ok ? c.condicao + (c.cidade ? ' · ' + (c.fora ? '📍 ' : '') + c.cidade : '') : c.motivo;
+    $('cTxt').title = 'Está em outra cidade? Clique para mudar';
     box.title = c.atualizado ? 'Atualizado às ' + new Date(c.atualizado * 1000).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }) + (c.velho ? ' (sem conexão agora)' : '') : '';
   }
   lerClima(); setInterval(lerClima, 600000);
+  // Clique na cidade: digite onde esta (Enter); vazio ou "casa" volta. Esc ou clicar fora cancela.
+  $('cTxt').addEventListener('click', () => {
+    if (cidadeEditando) return; cidadeEditando = true;
+    const txt = $('cTxt'), campo = el('input', 'edit'); campo.maxLength = 60; campo.placeholder = 'Cidade e estado (vazio = casa)';
+    campo.setAttribute('aria-label', 'Cidade para o clima (Enter confirma, Esc cancela)'); txt.hidden = true; txt.after(campo); campo.focus();
+    const sair = () => { if (!cidadeEditando) return; cidadeEditando = false; campo.remove(); txt.hidden = false; };
+    campo.addEventListener('keydown', async ev => {
+      ev.stopPropagation();
+      if (ev.key === 'Escape') { ev.preventDefault(); sair(); }
+      if (ev.key !== 'Enter') return;
+      ev.preventDefault();
+      const r = await post('/api/clima/local', { cidade: campo.value.trim() });
+      avisar(r.mensagem || 'Não consegui mudar a cidade.', !r.ok);
+      if (r.ok) { sair(); await lerClima(); }
+    });
+    campo.addEventListener('blur', sair);
+  });
 
   // ---------------------------------------------------------------- uso do Claude (sessao de 5 h + semana)
   // O servico consulta o consumo do plano e guarda por 2 min; aqui so se desenha. Os horarios de reinicio sao relativos ao
@@ -549,7 +570,7 @@
     $('jest').textContent = NOMES[st] || 'desligado'; $('jreply').textContent = status.reply || 'Aperte Ctrl+Alt+J e fale.';
     $('pend').hidden = !status.pending;
     const c = COR[st] || COR.idle; $('jdot').style.background = `hsl(${c[0]} ${c[1]}% ${c[2]}%)`; $('jdot').style.boxShadow = `0 0 10px hsl(${c[0]} ${c[1]}% ${c[2]}%)`;
-    if (status.rev !== lastRev) { lastRev = status.rev; carregar(); }
+    if (status.rev !== lastRev) { lastRev = status.rev; carregar(); lerClima(); }
   });
   poll(); setInterval(poll, 450);
   $('btnFalar').onclick = () => post('/api/acao', { acao: 'falar' });

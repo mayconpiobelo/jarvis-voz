@@ -1,7 +1,7 @@
 """Temperatura e condicao do tempo da sua cidade para o painel (Open-Meteo: gratis, sem chave nem cadastro).
 
-So saem para a rede as coordenadas da CIDADE (arredondadas, de `painel.clima` do config) para api.open-meteo.com;
-nada do usuario, do historico ou do Claude. Consulta no maximo uma vez por hora; se falhar, tenta de novo em 5 min e,
+So saem para a rede as coordenadas da CIDADE (arredondadas) para api.open-meteo.com e, quando o senhor avisa que esta em
+outro lugar, o NOME da cidade para geocoding-api.open-meteo.com; nada do usuario, do historico ou do Claude. Consulta no maximo uma vez por hora; se falhar, tenta de novo em 5 min e,
 enquanto isso, mostra o ultimo dado (ate 6 h) em vez de sumir.
 """
 from __future__ import annotations
@@ -15,8 +15,10 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Callable
+from pathlib import Path
 
 URL = "https://api.open-meteo.com/v1/forecast"
+GEO_URL = "https://geocoding-api.open-meteo.com/v1/search"
 TTL_PADRAO = 3600         # 1 h entre consultas
 TTL_ERRO = 300            # depois de uma falha, tenta de novo em 5 min
 VELHO_MAX = 6 * 3600
@@ -217,3 +219,110 @@ def responder(texto: str, cfg: dict, obter_dados: Callable[[dict], dict] | None 
     except Exception:  # noqa: BLE001 (sem clima: o Claude responde)
         return None
     return fala(dados, amanha="amanha" in t)
+
+
+# ------------------------------------------------------------------ "estou em Cataguases": o clima acompanha o senhor
+# Nao ha rastreamento de localizacao: o senhor avisa por voz ou clica na cidade no painel, e "voltei" desfaz. A escolha
+# fica em .estado/clima_local.json e vale por cima de `painel.clima`.
+UFS = {"ac": "Acre", "al": "Alagoas", "ap": "Amapá", "am": "Amazonas", "ba": "Bahia", "ce": "Ceará", "df": "Distrito Federal",
+       "es": "Espírito Santo", "go": "Goiás", "ma": "Maranhão", "mt": "Mato Grosso", "ms": "Mato Grosso do Sul",
+       "mg": "Minas Gerais", "pa": "Pará", "pb": "Paraíba", "pr": "Paraná", "pe": "Pernambuco", "pi": "Piauí",
+       "rj": "Rio de Janeiro", "rn": "Rio Grande do Norte", "rs": "Rio Grande do Sul", "ro": "Rondônia", "rr": "Roraima",
+       "sc": "Santa Catarina", "sp": "São Paulo", "se": "Sergipe", "to": "Tocantins"}
+POPULACAO_MINIMA = 5000   # sem o estado, so aceita cidade deste porte: evita que "estou em reuniao" vire um povoado
+
+_ABRE = r"^(?:(?:bom\s+dia|boa\s+tarde|boa\s+noite)\s+)?(?:jarvis\s+)?"
+_ESTOU = re.compile(_ABRE + r"(?:(?:nesse|neste)\s+momento\s+|agora\s+|hoje\s+)?(?:eu\s+)?(?:estou|to|tou)\s+"
+                    r"(?:agora\s+|hoje\s+)?(?:aqui\s+)?(?:em|na\s+cidade\s+de)\s+(?P<c>[a-z ]{2,50}?)(?:\s+(?:agora|hoje))?$")
+_MUDE = re.compile(_ABRE + r"(?:mude|muda|troque|troca|coloque|coloca|atualize|atualiza|ajuste|ajusta)\s+(?:o\s+)?"
+                   r"(?:clima|tempo|cidade)(?:\s+do\s+clima)?\s+(?:para|pra)\s+(?P<c>[a-z ]{2,50})$")
+_CASA = re.compile(_ABRE + r"(?:eu\s+)?(?:ja\s+)?(?:voltei(?:\s+(?:para|pra)\s+casa)?|(?:estou|to)\s+(?:em\s+casa|de\s+volta)"
+                   r"|(?:volte|volta)\s+(?:o\s+)?(?:clima|tempo)\s+(?:para|pra)\s+casa|clima\s+de\s+casa)$")
+_NAO_E_CIDADE = {"um", "uma", "o", "a", "reuniao", "casa", "obra", "ligacao", "campo", "transito", "viagem", "ferias",
+                 "almoco", "duvida", "aula", "call", "treinamento", "manutencao", "cima", "baixo", "paz", "atraso", "outra",
+                 "outro", "meu", "minha", "duas", "dois", "frente", "pe", "horario"}
+
+
+def separar_uf(texto: str) -> tuple[str, str]:
+    """"cataguases mg" / "cataguases minas gerais" -> ("cataguases", "mg"); sem estado -> (nome, "")."""
+    t = _norm(texto)
+    for uf, estado in sorted(UFS.items(), key=lambda kv: -len(kv[1])):
+        for fim in (" " + _norm(estado), " " + uf):
+            if t.endswith(fim) and len(t) > len(fim):
+                return t[: -len(fim)].strip(), uf
+    return t, ""
+
+
+def comando_local(texto: str) -> tuple[str, str, bool] | None:
+    """Frase -> ("ir", cidade, pedido_explicito), ("casa", "", True) ou None."""
+    t = _norm(texto)
+    if not t or len(t) > 90:
+        return None
+    if _CASA.match(t):
+        return "casa", "", True
+    m = _MUDE.match(t)
+    if m:
+        return ("casa", "", True) if m.group("c") == "casa" else ("ir", m.group("c"), True)
+    m = _ESTOU.match(t)
+    if m and m.group("c").split()[0] not in _NAO_E_CIDADE:
+        return "ir", m.group("c"), False
+    return None
+
+
+def _http_geo(nome: str) -> dict:
+    q = urllib.parse.urlencode({"name": nome, "count": 10, "language": "pt", "format": "json"})
+    req = urllib.request.Request(f"{GEO_URL}?{q}", headers={"User-Agent": "jarvis-voz-painel", "Accept": "application/json"})
+    with urllib.request.urlopen(req, timeout=8) as r:  # noqa: S310 (URL fixa, https)
+        return json.loads(r.read(200_000))
+
+
+def geocodificar(texto: str, http: Callable[[str], dict] | None = None) -> dict | None:
+    """Nome (com estado opcional) -> {"cidade", "estado", "lat", "lon"} de uma cidade brasileira; None se nao achar.
+    Erros de rede sobem (OSError/ValueError)."""
+    nome, uf = separar_uf(texto)
+    if not nome:
+        return None
+    achados = (http or _http_geo)(nome).get("results") or []
+    bons = []
+    for r in achados:
+        if not isinstance(r, dict) or r.get("country_code") != "BR" or _norm(str(r.get("name", ""))) != nome:
+            continue
+        if uf and _norm(str(r.get("admin1", ""))) != _norm(UFS[uf]):
+            continue
+        if not uf and (r.get("population") or 0) < POPULACAO_MINIMA:
+            continue
+        if coordenadas({"lat": r.get("latitude"), "lon": r.get("longitude")}):
+            bons.append(r)
+    if not bons:
+        return None
+    r = max(bons, key=lambda x: x.get("population") or 0)
+    lat, lon = coordenadas({"lat": r["latitude"], "lon": r["longitude"]})
+    return {"cidade": str(r["name"])[:40], "estado": str(r.get("admin1") or "")[:40], "lat": lat, "lon": lon}
+
+
+def com_local(cfg: dict, arquivo: Path) -> dict:
+    """`painel.clima` com a cidade escolhida por cima (marca "fora": True)."""
+    try:
+        d = json.loads(Path(arquivo).read_text(encoding="utf-8"))
+        if coordenadas(d) is None or not d.get("cidade"):
+            return cfg
+    except (OSError, ValueError, AttributeError, TypeError):
+        return cfg
+    return {**cfg, "cidade": str(d["cidade"]), "lat": d["lat"], "lon": d["lon"], "fora": True}
+
+
+def mudar_local(texto: str, arquivo: Path, http: Callable[[str], dict] | None = None) -> tuple[str, dict | None]:
+    """Grava a cidade escolhida -> ("ok", local); "casa"/vazio apaga -> ("casa", None); ("nao_achei"|"sem_rede", None)."""
+    arquivo = Path(arquivo)
+    if _norm(texto) in ("", "casa", "em casa"):
+        arquivo.unlink(missing_ok=True)
+        return "casa", None
+    try:
+        local = geocodificar(texto, http)
+    except (OSError, ValueError, AttributeError):
+        return "sem_rede", None
+    if local is None:
+        return "nao_achei", None
+    arquivo.parent.mkdir(parents=True, exist_ok=True)
+    arquivo.write_text(json.dumps(local, ensure_ascii=False), encoding="utf-8")
+    return "ok", local

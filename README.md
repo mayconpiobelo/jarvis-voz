@@ -58,6 +58,7 @@ O `iniciar-jarvis.cmd` abre também um vigia que reabre o Jarvis em até ~10 s s
 - **Fala enquanto pensa**: a voz começa na primeira frase pronta, sem esperar o Claude terminar a resposta; antes de pesquisar na web ou consultar a agenda, ele avisa na hora (“Vou pesquisar, senhor.”). Notícias: a primeira fala caiu de ~24 s para ~3,5 s; agenda, de ~17 s para ~7 s. Vale para as vozes Fish, Edge e Kokoro (`falar_enquanto_pensa`, padrão `true`).
 - **Tempo da sua cidade na hora**: “como está o tempo?”, “vai chover amanhã?”, “qual a temperatura?” respondem em menos de 1 s com o dado do painel (Open-Meteo), em vez de ~12 s de pesquisa na web. Outra cidade, alertas ou previsão da semana seguem para o Claude. Desliga com `painel.clima.voz: false`.
 - **Fim da fala mais rápido**: a gravação encerra depois de `fim_da_fala_s` segundos de silêncio (padrão `1.0`; era 1,3). Se o Jarvis cortar você no meio de uma pausa, aumente.
+- **Em outra cidade**: diga “estou em Cataguases MG” e o clima (painel, celular e voz) passa a ser de lá; “voltei” retorna para casa. No painel, clique na cidade. Fica guardado em `.estado/clima_local.json`; sem rastreamento de localização.
 - **Respostas na hora, sem o Claude**: tarefas, música, tempo, “que horas são” e “que dia é hoje”.
 
 ### Tarefas por voz

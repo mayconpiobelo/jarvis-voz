@@ -437,3 +437,27 @@ def test_editar_tarefa_pelo_painel(srv):
     assert chamar(srv, "POST", "/api/tarefas/editar", {"id": a["id"], "texto": " "})[1]["ok"] is False
     assert chamar(srv, "POST", "/api/tarefas/editar", {"id": "x", "texto": "y"})[0] == 404
     assert chamar(srv, "POST", "/api/tarefas/editar", {"id": a["id"], "texto": "z"}, host="evil.example")[0] == 403
+
+
+def test_cidade_do_clima_pelo_painel_e_pela_voz(srv, tmp_path, monkeypatch):
+    import clima
+
+    monkeypatch.setattr(jarvis, "ESTADO_DIR", tmp_path)
+    monkeypatch.setitem(jarvis.CFG, "painel", {**jarvis.CFG["painel"], "clima": {"cidade": "Jundiaí", "lat": -23.19, "lon": -46.9}})
+    monkeypatch.setattr(clima, "_http_geo", lambda nome: {"results": [
+        {"name": "Cataguases", "country_code": "BR", "admin1": "Minas Gerais", "population": 66261, "latitude": -21.39,
+         "longitude": -42.7}] if nome == "cataguases" else []})
+    monkeypatch.setattr(clima, "obter", lambda cfg: {"ok": True, "cidade": cfg["cidade"], "temp": 27, "condicao": "Sol", "dias": []})
+    st, r = chamar(srv, "POST", "/api/clima/local", {"cidade": "Cataguases MG"})[:2]
+    assert st == 200 and r["ok"] and jarvis.clima_cfg()["cidade"] == "Cataguases"
+    assert chamar(srv, "GET", "/api/clima")[1] == {"ok": True, "cidade": "Cataguases", "temp": 27, "condicao": "Sol",
+                                                   "dias": [], "fora": True}
+    assert "em Cataguases" in jarvis.responder_clima("como está o tempo")
+    assert "em Jundiaí" in jarvis.responder_clima("como está o tempo em casa")
+    assert jarvis.responder_clima("voltei").startswith("Bem-vindo") and jarvis.clima_cfg()["cidade"] == "Jundiaí"
+    assert jarvis.responder_clima("voltei") is None                                    # ja em casa: nao e sobre clima
+    assert jarvis.responder_clima("estou em Cataguases").startswith("Certo, senhor: o clima agora acompanha Cataguases")
+    assert jarvis.responder_clima("estou em Xyzabc") is None                           # nao e cidade: segue para o Claude
+    assert "Não encontrei" in jarvis.responder_clima("muda o clima para Xyzabc")
+    assert chamar(srv, "POST", "/api/clima/local", {"cidade": ""})[1]["ok"] and jarvis.clima_cfg()["cidade"] == "Jundiaí"
+    assert chamar(srv, "POST", "/api/clima/local", {"cidade": "x"}, host="evil.example")[0] == 403

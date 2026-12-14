@@ -2147,8 +2147,19 @@ def uso_claude_ligado() -> bool:
     return bool(painel_cfg().get("uso_claude", {}).get("enabled", True))
 
 
-def clima_cfg() -> dict:
+def clima_base_cfg() -> dict:
+    """A cidade de casa (`painel.clima`)."""
     return painel_cfg().get("clima", {})
+
+
+def clima_cfg() -> dict:
+    """A cidade que vale agora: a de casa ou a que o senhor avisou ("estou em ...")."""
+    import clima
+
+    return clima.com_local(clima_base_cfg(), ESTADO_DIR / CLIMA_LOCAL)
+
+
+CLIMA_LOCAL = "clima_local.json"
 
 
 def responder_clima(texto: str) -> str | None:
@@ -2156,10 +2167,37 @@ def responder_clima(texto: str) -> str | None:
     try:
         import clima
 
-        return clima.responder(texto, clima_cfg())
+        if not clima_base_cfg().get("enabled", True):
+            return None
+        comando = clima.comando_local(texto)
+        if comando:
+            return trocar_cidade(*comando)
+        em_casa = re.search(r"\bcasa\b", texto, re.I)  # "como esta o tempo em casa?" mesmo estando fora
+        return clima.responder(texto, clima_base_cfg() if em_casa else clima_cfg())
     except Exception:
         log.exception("clima por voz")
         return None
+
+
+def trocar_cidade(tipo: str, cidade: str, explicito: bool) -> str | None:
+    """"Estou em Cataguases" / "voltei": muda a cidade do clima e ja diz o tempo. None = nao era sobre isso."""
+    import clima
+
+    if tipo == "casa":
+        if not clima_cfg().get("fora"):
+            return None
+        clima.mudar_local("", ESTADO_DIR / CLIMA_LOCAL)
+        CURRENT["rev"] += 1
+        return f"Bem-vindo de volta, senhor. O clima voltou para {clima_base_cfg().get('cidade') or 'a sua cidade'}."
+    situacao, local = clima.mudar_local(cidade, ESTADO_DIR / CLIMA_LOCAL)
+    if situacao == "sem_rede":
+        return "Não consegui consultar a cidade agora, senhor." if explicito else None
+    if situacao != "ok":
+        return "Não encontrei essa cidade, senhor." if explicito else None
+    CURRENT["rev"] += 1
+    agora = clima.fala(clima.obter(clima_cfg()))
+    estado = f", {local['estado']}" if local["estado"] else ""
+    return f"Certo, senhor: o clima agora acompanha {local['cidade']}{estado}. {agora or ''}".strip()
 
 
 def responder_musica(texto: str) -> str | None:
@@ -2418,6 +2456,8 @@ def start_history_server() -> None:
                     import clima
 
                     dados = clima.obter(cfg)
+                    if cfg.get("fora"):
+                        dados = {**dados, "fora": True}
                 return self._send(200, json.dumps(dados, ensure_ascii=False).encode("utf-8"), "application/json; charset=utf-8")
             if path == "/api/uso":  # consumo do plano do Claude Code (so numeros; o login nunca sai do servico)
                 if not uso_claude_ligado():
@@ -2535,6 +2575,18 @@ def start_history_server() -> None:
                 if mudou:
                     CURRENT["rev"] += 1
                 return self._send(200, json.dumps({"ok": True, "mensagem": msg, "pergunta": pergunta}, ensure_ascii=False).encode("utf-8"),
+                                  "application/json; charset=utf-8")
+            if path == "/api/clima/local":  # o senhor esta em outra cidade (vazio ou "casa" = volta)
+                import clima
+
+                situacao, local = clima.mudar_local(str(corpo.get("cidade", ""))[:60], ESTADO_DIR / CLIMA_LOCAL)
+                ok = situacao in ("ok", "casa")
+                if ok:
+                    CURRENT["rev"] += 1
+                msg = {"ok": "Clima de " + (local or {}).get("cidade", ""), "casa": "Clima de casa",
+                       "nao_achei": "Não encontrei essa cidade. Tente com o estado: Cataguases MG.",
+                       "sem_rede": "Sem conexão para procurar a cidade."}[situacao]
+                return self._send(200, json.dumps({"ok": ok, "mensagem": msg}, ensure_ascii=False).encode("utf-8"),
                                   "application/json; charset=utf-8")
             if path == "/api/tarefas/editar":
                 try:
